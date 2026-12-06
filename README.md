@@ -1,150 +1,95 @@
-# Electricity Consumption Time-Series Anomaly Detector
+app link [https://optimized-time-series-storage-and-anomaly-detection-4dcub2atcl.streamlit.app/]
+# Time-Series Store with Anomaly Detection
 
-A small time-series database written from scratch in Python. It stores hourly electricity
-meter readings, answers "all readings of building X between time A and time B" with a
-**skip list index** instead of scanning every row, and flags unusual spikes and drops with
-**plain statistics (no machine learning)**. An interactive **Streamlit** app ties it together.
+A simple time-series database built from scratch in Python for storing and querying hourly electricity meter readings. Instead of scanning the whole dataset for every query, it uses a **Skip List** index to answer time-range queries quickly, and layers a **statistical anomaly detector** on top to flag unusual spikes and drops.
 
-Course project for DS603, Data Structure Algorithms in Python.
+Course project for **DS603 — Data Structures & Algorithms in Python**.
 
-## Highlights
+---
 
-- **Skip list built from scratch** (no `bisect`, `sortedcontainers` or tree libraries): insert, search and range query in expected O(log n + k).
-- **Roughly 800 to 2,000 times faster than a linear scan** on 262,719 readings: about 6 to 17 microseconds per query versus 10 to 14 milliseconds (see the benchmark below).
-- **Statistical anomaly detection** per building (mean and standard deviation, optionally per hour of day), built on top of the fast range queries.
-- **Honest evaluation** against labelled ground truth: precision, recall, F1, with the threshold tuned on one half of the buildings and scored on the other half.
-- **Interactive app**: query any building and time window, see flagged anomalies on a chart, and compare skip list and brute force live.
-- **59 automated tests**, including a comparison of every skip list answer with a brute-force scan.
+## What It Does
+
+1. **Stores time-stamped readings** keyed by `(building_id, timestamp)` inside a custom **Skip List** (`O(log n + k)` range queries instead of `O(n)` linear scans).
+2. **Benchmarks query speed** against a brute-force linear scan on 262,719 real readings across 192 buildings.
+3. **Detects anomalies** using fast range queries to compute each building's normal baseline (mean and standard deviation) and flag spikes, drops, stuck values (`1.0`), and gap edges.
+4. **Interactive Streamlit app** to explore readings, view flagged anomalies, and compare Skip List vs brute-force performance live.
+
+---
 
 ## Dataset
 
-| | |
-|---|---|
-| Source | [Kaggle: Energy Anomaly Detection](https://www.kaggle.com/competitions/energy-anomaly-detection/data) |
-| Readings | 262,719 hourly electricity meter readings (`data/store_data.csv`) |
-| Buildings | 192 |
-| Period | 12 blocks of about 5 days each (one per month of 2016) |
-| Labels | `data/ground_truth.csv`: 3,144 readings (1.2 %) labelled anomalous |
+- **Source:** [Kaggle Energy Anomaly Detection](https://www.kaggle.com/competitions/energy-anomaly-detection/data)
+- **Readings:** 262,719 hourly meter readings across 192 buildings (`data/store_data.csv`)
+- **Time span:** 12 blocks of ~5 days each across 2016
+- **Labels:** 3,144 readings (~1.2%) marked as anomalies (`data/ground_truth.csv`)
 
-## How it works
+---
 
-```mermaid
-flowchart LR
-    CSV["store_data.csv"] --> DP["Data processing<br/>keys = (building, time)"]
-    DP --> SL["Skip list index"]
-    DP --> BF["Brute force<br/>linear scan"]
-    SL --> AD["Anomaly detector"]
-    GT["ground_truth.csv"] --> EV["Evaluation<br/>precision / recall / F1"]
-    AD --> EV
-    SL --> UI["Streamlit app"]
-    BF --> UI
-    AD --> UI
-```
+## How the DSA Part Works
 
-**1. Index.** Every reading is stored in a skip list under the key `(building_id, time)`, so one
-building's readings sit together in time order. A skip list is a sorted linked list with random
-"express lanes": a search moves right along the top lane while the next key is still too small,
-then drops down a level, and repeats.
+### 1. Skip List Index (`skiplist.py`)
+A skip list is a sorted linked list with multiple "express lanes" built using random heights (`p = 0.5`).
+- To search or start a range query, we walk right along the top lane until the next key is too big, then drop down a level and repeat.
+- At level 0, all items are sorted, so a range query `(lo, hi)` jumps to `lo` in `O(log n)` steps and walks forward until `hi` in `O(k)` steps.
 
-```
-Level 3:  HEAD ---------------------------> 40 ------------------> None
-Level 2:  HEAD ---------> 10 -------------> 40 ------> 70 -------> None
-Level 1:  HEAD --> 5 ---> 10 --> 25 ------> 40 --> 55 --> 70 --> 90 -> None
-```
+### 2. Time-Series Store (`timeseries_store.py`)
+Each reading is stored under the tuple key `(building_id, epoch_seconds)`. Because Python compares tuples element by element, all readings for a building sit together in sorted time order. A query like *"all readings for building 107 between t1 and t2"* becomes a single range query from `(107, t1)` to `(107, t2)`.
 
-**2. Range query.** "Building B between t1 and t2" finds the first key at or after `(B, t1)` in
-about log n steps, then walks forward until it passes `(B, t2)`. Example: building 107 over 24 hours
-returns 24 readings after 47 key comparisons, while the brute force reads all 262,719 rows.
+### 3. Anomaly Detection (`anomaly_detector.py`)
+The detector fetches a building's history with a range query, computes its mean and standard deviation (overall or per hour of day), and flags readings whose z-score `|(value - mean) / std|` exceeds `k`. It also supports dataset-specific rules for stuck `1.0` readings, readings next to short data gaps, and neighbouring hours.
 
-**3. Anomaly detection.** Fetch a building's history with one range query, compute its mean and
-standard deviation, and flag any reading whose z-score `(value - mean) / std` exceeds a threshold `k`
-(spike if above, drop if below). The baseline can be per building or per hour of day, because
-electricity use follows a daily cycle. A separate, dataset-specific rule also flags readings of exactly
-`1.0`, which behave like a placeholder value in this data, and a second one flags the readings on
-either side of a short hole (2 to 6 missing hours) in a building's data, found by binary search in
-the building's sorted timestamps.
+---
 
 ## Results
 
-### Query speed
-
-Skip list versus linear scan, same queries, same rows, pure Python, best of several runs:
+### Query Speed (Skip List vs Linear Scan)
 
 ![Benchmark: skip list vs linear scan](benchmark_plot.png)
 
-The linear scan grows with the number of stored readings; the skip list stays almost flat.
-Exact numbers are in `benchmark_results.csv`. Every skip list answer is checked against the brute
-force before it is timed.
+On 262,719 readings, the skip list answers range queries in roughly **6–17 µs** compared to **10–14 ms** for a linear scan (**~800x to 2,000x faster**). Exact numbers are saved in `benchmark_results.csv`.
 
-### Anomaly detection accuracy
+### Anomaly Detection Accuracy
 
-Threshold `k` and gap limit chosen on 96 buildings, scored on the 96 held-out buildings:
+Evaluated by tuning thresholds on half the buildings (96) and testing on the other half (96):
 
-| Method | k | Gap (h) | Precision | Recall | F1 | Event recall |
-|---|---|---|---|---|---|---|
-| building z-score | 2.5 | - | 0.270 | 0.210 | 0.236 | 0.242 |
-| hourly z-score | 3 | - | 0.349 | 0.226 | 0.274 | 0.239 |
-| stuck-value rule only (reading = 1.0) | - | - | 1.000 | 0.299 | 0.461 | 0.096 |
-| building z-score + stuck-value rule | 5 | - | 0.922 | 0.309 | 0.463 | 0.127 |
-| hourly z-score + stuck-value rule | 5 | - | 0.927 | 0.314 | 0.469 | 0.135 |
-| **stuck-value + gap-edge rules** | - | 6 | **0.896** | **0.437** | **0.588** | **0.616** |
-| hourly z-score + stuck-value + gap-edge | 5 | 6 | 0.855 | 0.445 | 0.585 | 0.629 |
-| high-recall mode (rules + 1 h neighbours) | - | 6 | 0.702 | 0.498 | 0.583 | 0.616 |
-
-The gap-edge rule raised recall from 0.31 to 0.44 and event recall (anomaly runs with at least one
-flag) from 0.14 to 0.62, at a small cost in precision. Adding the z-score on top of the two rules
-barely changes F1. High-recall mode (`neighbour_hours=1`) also flags the hour before and after
-every flagged reading: it finds more real anomalies but raises more false alarms. **The app uses it
-by default**, because for electricity readings a missed fault (wrong bills, wasted energy, failing
-equipment) usually costs more than a few minutes spent checking a false alarm.
-
-**Robustness.** One split can be lucky or unlucky, so the whole protocol (tune on one half, test on
-the other) is repeated over 10 random splits of the buildings. Test scores, mean [min - max]:
-
-| Method | Precision | Recall | F1 | Event recall |
+| Method | Precision | Recall | F1 | Event Recall |
 |---|---|---|---|---|
-| hourly z-score | 0.32 [0.21-0.48] | 0.30 [0.22-0.37] | 0.30 [0.24-0.36] | 0.28 [0.22-0.33] |
-| stuck-value rule only | 1.00 [1.00-1.00] | 0.36 [0.28-0.42] | 0.53 [0.43-0.59] | 0.12 [0.09-0.15] |
-| hourly z-score + stuck-value | 0.90 [0.80-0.95] | 0.39 [0.31-0.46] | 0.54 [0.46-0.60] | 0.18 [0.15-0.24] |
-| **stuck-value + gap-edge** | **0.81 [0.68-0.91]** | **0.52 [0.41-0.58]** | **0.63 [0.56-0.71]** | **0.66 [0.61-0.72]** |
-| high-recall mode | 0.62 [0.48-0.72] | 0.58 [0.47-0.65] | 0.59 [0.54-0.68] | 0.66 [0.61-0.72] |
+| Building z-score (`k=2.5`) | 0.270 | 0.210 | 0.236 | 0.242 |
+| Hourly z-score (`k=3`) | 0.349 | 0.226 | 0.274 | 0.239 |
+| Stuck-value rule (`== 1.0`) | 1.000 | 0.299 | 0.461 | 0.096 |
+| Hourly z-score + stuck-value (`k=5`) | 0.927 | 0.314 | 0.469 | 0.135 |
+| **Stuck-value + gap-edge (`gap<=6h`)** | **0.896** | **0.437** | **0.588** | **0.616** |
+| Hourly z-score + stuck-value + gap-edge | 0.855 | 0.445 | 0.585 | 0.629 |
 
-`python anomaly_detector.py` prints this table for every configuration. The split used for the first table
-(seed 42) is one of the less favourable ones for the gap-edge rules. Plain accuracy is not reported
-because only 1.2 % of readings are anomalies, so a detector that flags nothing would already score
-98.8 %.
+*(Across 10 random train/test splits, stuck-value + gap-edge averages F1 = 0.63.)*
 
-## Getting started
+---
 
-Requires Python 3.9 or newer (tested on 3.12 and 3.13).
+## How to Run
+
+Install dependencies (Python 3.9+):
 
 ```bash
-git clone https://github.com/<your-username>/Electricity-Consumption-Timeseries-Anomaly-Detector.git
-cd Electricity-Consumption-Timeseries-Anomaly-Detector
 pip install -r requirements.txt
 ```
 
-Make sure the two data files are in the `data/` folder:
-
-```
-data/store_data.csv
-data/ground_truth.csv
-```
-
-Then run the parts in this order:
+Make sure `data/store_data.csv` and `data/ground_truth.csv` are in the `data/` folder, then run:
 
 ```bash
-python -m pytest test_skiplist.py       # test the skip list, store and brute force
-python benchmark.py                     # skip list vs brute force timing
-python anomaly_detector.py              # anomaly detection accuracy evaluation
-python -m pytest test_anomaly.py        # test the anomaly detector and metrics
-streamlit run app.py                    # the interactive app
-python -m pytest test_ui.py             # test the app and its helpers
+# Run all 64 tests
+python -m pytest
+
+# Run the skip list vs linear scan benchmark
+python benchmark.py
+
+# Run anomaly detection evaluation
+python anomaly_detector.py
+
+# Launch the interactive Streamlit app
+streamlit run app.py
 ```
 
-`python -m pytest` runs all three test files at once.
-
-### Using the store from Python
+### Quick Python Example
 
 ```python
 from timeseries_store import TimeSeriesStore
@@ -152,91 +97,24 @@ from anomaly_detector import AnomalyDetector
 
 store = TimeSeriesStore.from_csv("data/store_data.csv", seed=42)
 
-# all readings of building 107 between two times
-store.query(107, "2016-01-01 09:00", "2016-01-02 08:00")
+# Range query for building 107
+readings = store.query(107, "2016-01-01 09:00", "2016-01-02 08:00")
 
-# anomalies in a window (hourly baseline, threshold k = 3)
+# Detect anomalies in a window
 detector = AnomalyDetector(store, method="hourly", k=3.0)
 for a in detector.detect(159, "2016-08-01", "2016-08-05 23:00"):
     print(a.time, a.value, a.kind, round(a.score, 1))
 ```
 
-## The app
+---
 
-`streamlit run app.py` opens four tabs:
+## Project Files
 
-1. **Explore & detect**: readings, the normal band, and flagged spikes, drops and stuck values, with the ground-truth anomalies available as an overlay.
-2. **Skip list vs brute force**: the same query on both methods, with time, work done and a check that the results are identical.
-3. **Accuracy**: correct flags, false alarms and misses for the current window, plus precision, recall and F1 across all buildings.
-4. **About**: a short explanation of the method.
-
-Tip: with the default threshold the detector flags few spikes and drops. Set `k = 3` and try
-buildings 159 (August block), 183 or 890 to see them.
-
-<!-- Add screenshots here once you have them, for example:
-![App screenshot](docs/images/app.png) -->
-
-## Project structure
-
-```
-.
-├── README.md
-├── requirements.txt
-├── data/
-│   ├── store_data.csv
-│   └── ground_truth.csv
-├── docs/
-│   ├── README_team.md       detailed guide to every part
-│   ├── README_data_structure.md  the skip list
-│   ├── README_anomaly.md    anomaly detection and its evaluation
-│   └── README_ui.md         the Streamlit app
-├── skiplist.py                the skip list index
-├── timeseries_store.py        data loading, keys and the query layer
-├── brute_force.py             linear-scan baseline and correctness oracle
-├── test_skiplist.py           TEST: skip list, store and brute force
-├── benchmark.py               RUN: skip list vs brute force timing
-├── anomaly_detector.py        anomaly detector, evaluation metrics, and eval runner
-├── test_anomaly.py            TEST: anomaly detector and metrics
-├── ui_helpers.py              helper functions for the app
-├── test_ui.py                 TEST: app and helpers
-├── app.py                     RUN: Streamlit app
-├── benchmark_results.csv      generated by benchmark.py
-├── benchmark_plot.png         generated by benchmark.py
-├── anomaly_results.csv        generated by anomaly_detector.py
-└── anomaly_tuning_sweep.csv   generated by anomaly_detector.py
-```
-
-## Testing
-
-```bash
-python -m pytest
-```
-
-The 61 tests cover the skip list (unit, edge cases, randomised comparison against a reference),
-the store and brute force (every answer compared on real data, including ranges inside the data gaps),
-the anomaly detector (planted spikes and drops with known positions, plus hand-computed metrics),
-and the app (a headless run that clicks through the controls). Tests that need the CSV files are
-skipped if `data/` is missing.
-
-## Limitations
-
-- Everything is in memory and in pure Python; there is no persistence to disk and no `delete` operation.
-- A NumPy-based scan would be faster than our pure-Python brute force, so the speed-up figures compare against a plain Python scan.
-- About 62 % of the labelled anomalies are not at the `1.0` value, and many of them look normal by value (about 94 % of the still-missed ones are within 3 standard deviations of normal). Statistics on values alone cannot separate them from normal readings, which caps recall at about 0.45.
-- The `1.0` rule and the gap-edge rule are specific to this dataset and were found by inspecting the data with its labels, so they are not blind results.
-- The baseline uses a building's whole history, which suits offline analysis but not live streaming.
-
-## Documentation
-
-See [`docs/README_team.md`](docs/README_team.md) for a walkthrough of each part (data processing,
-brute force, skip list, anomaly detection, UI) with worked examples.
-
-## Team
-
-- `<Name>`: `<part>`
-- `<Name>`: `<part>`
-- `<Name>`: `<part>`
-
-## Reference
-
-W. Pugh, "Skip Lists: A Probabilistic Alternative to Balanced Trees", *Communications of the ACM* 33(6), 1990.
+- `skiplist.py` — Skip List data structure from scratch
+- `timeseries_store.py` — Time-series storage and range query wrapper
+- `brute_force.py` — Linear-scan baseline for benchmarking and verification
+- `benchmark.py` — Speed & correctness benchmark script
+- `anomaly_detector.py` — Anomaly detection and precision/recall/F1 evaluation
+- `ui_helpers.py` & `app.py` — Interactive Streamlit dashboard
+- `test_skiplist.py`, `test_anomaly.py`, `test_ui.py` — Automated test suite (64 tests)
+- `docs/` — Extra notes on each component
