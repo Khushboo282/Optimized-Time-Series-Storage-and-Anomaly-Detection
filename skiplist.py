@@ -33,11 +33,14 @@ class SkipList:
         return node is not None and node.key == key
 
     def __iter__(self):
-        # level 0 has every item in sorted order
+        items = []
         node = self._head.forward[0]
+
         while node is not None:
-            yield node.key, node.value
+            items.append((node.key, node.value))
             node = node.forward[0]
+
+        return iter(items)
 
     @property
     def height(self):
